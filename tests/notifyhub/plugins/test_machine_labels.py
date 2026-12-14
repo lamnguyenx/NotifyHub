@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 
-@pytest.fixture(params=["claude", "codex"])
+@pytest.fixture(params=["claude", "codex", "muse"])
 def integration(request):
     plugin_dir = Path(__file__).resolve().parents[3] / "src/notifyhub/plugins" / request.param
     modules = []
@@ -60,7 +60,7 @@ def test_status_machine_label_matches_completion_cli(integration, monkeypatch, t
     monkeypatch.setattr(hook._DIRECT_OPENER, "open", capture_status)
     hook.post_status({"session_id": "label-test", "cwd": "/tmp"}, "blocked")
     assert bodies[0]["host"] == expected
-    if plugin_dir.name == "codex":
+    if plugin_dir.name in ("codex", "muse"):
         hook.post_status(
             {"session_id": "label-test", "hook_event_name": "UserPromptSubmit", "prompt": "new task"},
             "running",
@@ -97,7 +97,7 @@ def test_status_machine_label_matches_completion_cli(integration, monkeypatch, t
         assert sent["body"] == payload
     else:
         # Turn start goes through the python reporter (its labels were checked
-        # above); no curl one-liner remains in the codex layout.
+        # above); no curl one-liner remains in the codex/muse layouts.
         handler = layout["hooks"]["UserPromptSubmit"][0]["hooks"][0]
-        assert "notifyhub-codex.py" in handler["command"]
+        assert f"notifyhub-{plugin_dir.name}.py" in handler["command"]
         assert "curl" not in handler["command"]

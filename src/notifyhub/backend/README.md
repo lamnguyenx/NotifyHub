@@ -27,7 +27,7 @@ The machine identity is resolved in this order:
 A host-only change re-announces the entry over SSE, so the TUI waiting card updates immediately.
 Operator guide: [`docs/important/agent-status.md`](../../../docs/important/agent-status.md)
 (its Heartbeats section documents the reporter-side mechanisms: the opencode in-process
-ticker and the claude/codex detached watchers).
+ticker and the claude/codex/muse detached watchers).
 
 ## Related
 

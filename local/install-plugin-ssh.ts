@@ -11,11 +11,16 @@
  *             then `python3 install.py` merges hooks into ~/.claude/settings.json
  *   codex     notifyhub-codex.py + install.py -> ~/.config/notifyhub/plugin/codex/
  *             then `python3 install.py` merges hooks into ~/.codex/hooks.json
+ *   muse      notifyhub-muse.py + install.py + bundle (plugin.json/hooks.json)
+ *             -> ~/.config/notifyhub/plugin/muse/
+ *             then `python3 install.py` runs `muse plugins install` + approve
+ *             (skipped with a note when the host has no `muse` binary)
  *
- * The claude/codex hook scripts go to a persistent dir (never the ssh temp
- * dir): the merged settings entries reference them by absolute path, and they
- * all spawn notifyhub-push.py (the shared push CLI) from its OpenCode plugin
- * location, so the opencode target is what feeds them.
+ * The claude/codex/muse hook scripts go to a persistent dir (never the ssh
+ * temp dir): the merged settings entries (and the Muse plugin store entry)
+ * reference them by absolute path, and they all spawn notifyhub-push.py (the
+ * shared push CLI) from its OpenCode plugin location, so the opencode target
+ * is what feeds them.
  *
  * Interactive by default (targets preselected, host picker starts empty).
  * Pass --targets / --hosts (or --all) to run without prompts:
@@ -44,7 +49,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, networkInterfaces, tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
@@ -76,7 +81,7 @@ const INSTALL_TIMEOUT_MS = 120_000;
 
 let tarCreateArgsCache: string[] | undefined;
 
-type Agent = 'opencode' | 'claude' | 'codex';
+type Agent = 'opencode' | 'claude' | 'codex' | 'muse';
 
 interface Options {
   targets?: string[];
@@ -109,6 +114,12 @@ const SOURCES: Record<Agent, ReadonlyArray<SourceFile>> = {
     { file: 'src/notifyhub/plugins/codex/notifyhub-codex.py' },
     { file: 'src/notifyhub/plugins/codex/install.py' },
   ],
+  muse: [
+    { file: 'src/notifyhub/plugins/muse/notifyhub-muse.py' },
+    { file: 'src/notifyhub/plugins/muse/install.py' },
+    { file: 'src/notifyhub/plugins/muse/.claude-plugin/plugin.json', rename: '.claude-plugin/plugin.json' },
+    { file: 'src/notifyhub/plugins/muse/hooks/hooks.json', rename: 'hooks/hooks.json' },
+  ],
 };
 
 const AGENTS = Object.keys(SOURCES) as Agent[];
@@ -118,6 +129,7 @@ const DESTINATIONS: Record<Agent, string> = {
   opencode: '~/.config/opencode/plugin/',
   claude: '~/.config/notifyhub/plugin/claude/ + ~/.claude/settings.json hooks',
   codex: '~/.config/notifyhub/plugin/codex/ + ~/.codex/hooks.json hooks',
+  muse: '~/.config/notifyhub/plugin/muse/ + muse plugins install (needs muse binary)',
 };
 
 interface SshHost {
@@ -142,7 +154,7 @@ const HELP = `Usage: make install-plugin-ssh [ARGS="..."]
 Pick coding-agent targets and SSH hosts interactively, install on each.
 
 Options:
-  -t, --targets <list>    comma-separated agents (opencode, claude, codex) or "all"
+  -t, --targets <list>    comma-separated agents (opencode, claude, codex, muse) or "all"
   -H, --hosts <list>      comma-separated ~/.ssh/config aliases, or "all"
       --ssh-hosts <list>  override the '# notifyhub' marker limit, e.g. "*" or "nuc,pi*"
   -a, --all               every target + every host (within the limit), no prompts
@@ -573,10 +585,11 @@ async function multiSelect(question: string, choices: Choice[]): Promise<string[
 
 /**
  * One POSIX-sh script per host. Its stdin is a gzipped tar of the selected
- * targets' files (staged as opencode/…, claude/…, codex/…); it archives any
- * previous install bach_lite-style, copies into the persistent destinations,
- * and runs the claude/codex installers from the persistent dir so the hook
- * entries written into settings reference paths that outlive this ssh run.
+ * targets' files (staged as opencode/…, claude/…, codex/…, muse/…); it archives
+ * any previous install bach_lite-style, copies into the persistent
+ * destinations, and runs the claude/codex/muse installers from the persistent
+ * dir so the hook entries written into settings reference paths that outlive
+ * this ssh run.
  */
 function remoteInstallScript(targets: Agent[]): string {
   // String.raw keeps quoting intact for embedding in the ssh command line.
@@ -651,6 +664,33 @@ if has codex; then
   fi
 fi
 
+if has muse; then
+  dest="$HOME/.config/notifyhub/plugin/muse"
+  mkdir -p "$dest"
+  for f in notifyhub-muse.py install.py .claude-plugin/plugin.json hooks/hooks.json; do
+    if [ ! -f "$tmp/muse/$f" ]; then echo "missing $f in stream" >&2; status=1; continue; fi
+    archive "$dest/$f"
+    mkdir -p "$(dirname "$dest/$f")"
+    cp "$tmp/muse/$f" "$dest/$f"
+  done
+  # Muse runs the hook script directly from the plugin cache, so the
+  # executable bit matters; install.py warns when it is missing.
+  chmod +x "$dest/notifyhub-muse.py" 2>/dev/null || true
+  echo "copied hook script -> $dest"
+  # The installer shells out to the muse binary; without it the files are
+  # staged but not registered. Note only — install Muse here, then re-run
+  # install.py by hand to finish the rollout.
+  if command -v python3 >/dev/null 2>&1; then
+    if command -v muse >/dev/null 2>&1 || [ -x "$HOME/.local/bin/muse" ]; then
+      python3 "$dest/install.py" || status=1
+    else
+      echo "note: muse binary not found on this host; plugin files copied, run install.py after installing Muse here" >&2
+    fi
+  else
+    echo "note: python3 not found on this host; plugin files copied, run install.py once python3 exists" >&2
+  fi
+fi
+
 # notifyhub-push.py imports the notifyhub package (plus pydantic/requests/tap/
 # confstack). Warn instead of failing: hooks install fine either way, the push
 # path is what breaks until the package exists on this host.
@@ -665,8 +705,9 @@ exit $status`;
 
 /**
  * Stage the selected targets' files into a tar-shaped tree (opencode/…,
- * claude/…, codex/…), so one plain `tar -czf - .` ships everything regardless
- * of source layout (e.g. cli.py installing as notifyhub-push.py).
+ * claude/…, codex/…, muse/…), so one plain `tar -czf - .` ships everything
+ * regardless of source layout (e.g. cli.py installing as notifyhub-push.py,
+ * the muse bundle keeping its .claude-plugin/ + hooks/ nesting).
  */
 function stageTargets(targets: Agent[]): string {
   const staging = mkdtempSync(join(tmpdir(), 'notifyhub-plugin-'));
@@ -674,7 +715,9 @@ function stageTargets(targets: Agent[]): string {
     const dir = join(staging, agent);
     mkdirSync(dir, { recursive: true });
     for (const source of SOURCES[agent] ?? []) {
-      copyFileSync(join(ROOT, source.file), join(dir, source.rename ?? basename(source.file)));
+      const dest = join(dir, source.rename ?? basename(source.file));
+      mkdirSync(dirname(dest), { recursive: true });
+      copyFileSync(join(ROOT, source.file), dest);
     }
   }
   return staging;

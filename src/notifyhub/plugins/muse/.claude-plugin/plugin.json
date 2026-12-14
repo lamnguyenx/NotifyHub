@@ -1,0 +1,6 @@
+{
+  "name": "notifyhub",
+  "version": "1.0.0",
+  "description": "Push Muse Code turn completions, errors, permission prompts, and questions to a local NotifyHub server",
+  "hooks": "./hooks/hooks.json"
+}

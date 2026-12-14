@@ -50,6 +50,7 @@ const AGENT_GLYPH: Record<string, string> = {
   opencode: "◇",
   claude: "✳",
   codex: "◐",
+  muse: "✦",
 }
 
 /** One-cell host/house marker; avoids the double-width monitor emoji. */

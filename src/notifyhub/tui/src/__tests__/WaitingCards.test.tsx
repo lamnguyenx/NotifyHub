@@ -206,6 +206,13 @@ it("renders one card per live session", async () => {
   expect(frame).toContain("other")
 })
 
+it("renders the muse glyph for muse sessions", async () => {
+  const frame = await frameOf(
+    <WaitingCards entries={[entry({ agent: "muse" })]} now={new Date()} />,
+  )
+  expect(frame).toContain("✦ muse")
+})
+
 it("falls back to a dim note when the task excerpt is missing", async () => {
   const frame = await frameOf(
     <WaitingCards entries={[entry({ task: null })]} now={new Date()} />,

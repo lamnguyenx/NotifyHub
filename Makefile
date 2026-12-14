@@ -1,4 +1,4 @@
-.PHONY: backend config-md cm e2e-key e2ekey e2e-status e2es plugin-deps test-all ta test-backend tbe install-plugin install-plugin-copy remove-plugin install-plugin-ssh install-plugin-claude remove-plugin-claude install-plugin-codex remove-plugin-codex noti send-simple-bark ssb send-backend-bark sbb tui-deps td tui tui-prototype tp tui-typecheck ttc tui-test tt
+.PHONY: backend config-md cm e2e-key e2ekey e2e-status e2es plugin-deps test-all ta test-backend tbe install-plugin install-plugin-copy remove-plugin install-plugin-ssh install-plugin-claude remove-plugin-claude install-plugin-codex remove-plugin-codex install-plugin-muse remove-plugin-muse noti send-simple-bark ssb send-backend-bark sbb tui-deps td tui tui-prototype tp tui-typecheck ttc tui-test tt
 
 # -----------------------------------
 #            Dependencies
@@ -72,7 +72,7 @@ check-plugin:
 
 # Install the shared push CLI before registering hooks that use it.
 install-plugin: install-plugin-copy
-	$(MAKE) install-plugin-claude install-plugin-codex
+	$(MAKE) install-plugin-claude install-plugin-codex install-plugin-muse
 
 install-plugin-symlink:
 	@echo "Installing NotifyHub plugin to OpenCode..."
@@ -129,3 +129,11 @@ install-plugin-codex:
 uninstall-plugin-codex remove-plugin-codex:
 	@echo "Removing NotifyHub hooks from OpenAI Codex..."
 	cd src/notifyhub/plugins/codex && python3 install.py --remove
+
+install-plugin-muse:
+	@echo "Installing NotifyHub plugin for Muse Code..."
+	cd src/notifyhub/plugins/muse && python3 install.py
+
+uninstall-plugin-muse remove-plugin-muse:
+	@echo "Removing NotifyHub plugin from Muse Code..."
+	cd src/notifyhub/plugins/muse && python3 install.py --remove

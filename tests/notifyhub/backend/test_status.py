@@ -150,10 +150,12 @@ class TestStatusAPI:
         assert listed["agents"][0]["pwd"] == "/home/user/proj"
 
     def test_raw_hook_payload_shapes(self, client):
-        # claude/codex curl hooks pipe their hook payload verbatim.
+        # claude/codex curl hooks pipe their hook payload verbatim; the muse
+        # python hook posts the same Claude-shaped fields explicitly.
         for agent, hook_payload in [
             ("claude", {"session_id": "c1", "cwd": "/w", "hook_event_name": "Stop"}),
             ("codex", {"session_id": "k1", "cwd": "/w", "turn_id": "t"}),
+            ("muse", {"session_id": "m1", "cwd": "/w", "hook_event_name": "Stop"}),
         ]:
             response = client.post(
                 f"/api/status/{agent}/running",
@@ -163,7 +165,7 @@ class TestStatusAPI:
             assert response.json()["success"] is True
 
         agents = {e["agent"]: e for e in client.get("/api/status").json()["agents"]}
-        assert set(agents) == {"claude", "codex"}
+        assert set(agents) == {"claude", "codex", "muse"}
         assert all(e["pwd"] == "/w" for e in agents.values())
 
     def test_opencode_payload_shape(self, client):

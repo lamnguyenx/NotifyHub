@@ -1,6 +1,6 @@
 # NotifyHub
 
-> **Summary**: NotifyHub is a notification hub designed for developers. It provides a real-time notification center where external processes, CLI tools, and CI/CD pipelines can push notifications. It was built primarily for integration with the **OpenCode** AI coding assistant, and also ships integrations for **Claude Code** and **OpenAI Codex**, but serves as a general-purpose notification hub.
+> **Summary**: NotifyHub is a notification hub designed for developers. It provides a real-time notification center where external processes, CLI tools, and CI/CD pipelines can push notifications. It was built primarily for integration with the **OpenCode** AI coding assistant, and also ships integrations for **Claude Code**, **OpenAI Codex**, and **Muse Code**, but serves as a general-purpose notification hub.
 
 - [NotifyHub](#notifyhub)
   - [1. What Is This Project?](#1-what-is-this-project)
@@ -22,6 +22,7 @@
 - A **TUI** (terminal UI) for viewing notifications in the terminal
 - An **OpenCode v2 plugin** that turns turn completions, errors, permission prompts, and questions into notifications
 - **Claude Code** and **OpenAI Codex** hook scripts that provide the same notifications for those coding agents
+- **Muse Code** hook script + plugin bundle that provides the same notifications for Muse sessions
 
 ### Architecture Diagram
 
@@ -33,6 +34,7 @@ graph LR
         OpenCode[OpenCode v2 Plugin]
         Claude[Claude Code Hooks]
         Codex[OpenAI Codex Hooks]
+        Muse[Muse Code]
         CLI[NotifyHub CLI]
     end
 
@@ -47,6 +49,7 @@ graph LR
     OpenCode -- spawns --> CLI
     Claude -- spawns --> CLI
     Codex -- spawns --> CLI
+    Muse -- spawns --> CLI
     CLI -- POST /api/notify --> API
 ```
 
@@ -119,7 +122,8 @@ NotifyHub/
             │   ├── package.json
             │   └── tsconfig.json
             ├── claude/               # Claude Code hooks integration
-            └── codex/                # OpenAI Codex hooks integration
+            ├── codex/                # OpenAI Codex hooks integration
+            └── muse/                 # Muse Code hooks + plugin bundle
 ```
 
 ---
@@ -138,11 +142,11 @@ The project uses **Server-Sent Events (SSE)**, not WebSockets:
 ### Live agent status (`/api/status`)
 
 The backend also tracks **which agent session is doing what right now** (RAM-only, herdr-style):
-the opencode plugin and the claude/codex hooks report `running` / `blocked` / `idle` per session
+the opencode plugin and the claude/codex/muse hooks report `running` / `blocked` / `idle` per session
 to `POST /api/status/<agent>/<state>`, and every meaningful change is broadcast as an SSE
 `agent_status` event. Entries carry the directory, host, a one-line excerpt of the running task,
 and turn `stale` after `backend.agent_status_stale_seconds` (default 300) without a refresh.
-Reporters also heartbeat — an opencode in-process ticker plus detached claude/codex watcher
+Reporters also heartbeat — an opencode in-process ticker plus detached claude/codex/muse watcher
 processes re-post `running` (with a `heartbeat` flag) every 60s during long turns, so a silent
 5-minute tool call no longer reads as `stalled?`; only a genuinely dead agent does.
 Completion notifications carry `data.session_id`, so clients can resolve a running row exactly
@@ -210,9 +214,9 @@ overrides). See [Backend Configuration](#6-backend-configuration) for details.
 
 ### Coding-agent integration maintenance
 
-`make install-plugin` refreshes OpenCode, the shared push CLI, Claude, and Codex together.
+`make install-plugin` refreshes OpenCode, the shared push CLI, Claude, Codex, and Muse together.
 `make install-plugin-ssh` rolls the same set out to SSH hosts picked interactively from
-`~/.ssh/config`. Restart Claude and long-lived OpenCode processes; review changed Codex
+`~/.ssh/config`. Restart Claude, Muse, and long-lived OpenCode processes; review changed Codex
 definitions via `/hooks`.
 See [installation and rollout](docs/important/plugin-installation.md),
 [machine label precedence](docs/important/notification-machine-labels.md), and
@@ -236,23 +240,23 @@ for the full guide.
 | `form.created` (the `question` tool) | `[#opencode.question] OpenCode is asking you a question` |
 
 ```bash
-make install-plugin   # installs OpenCode + shared push CLI + Claude and Codex hooks
+make install-plugin   # installs OpenCode + shared push CLI + Claude, Codex, and Muse hooks
 make backend          # start the NotifyHub server
 opencode plugin list  # verify: id "notifyhub", state "active"
 make remove-plugin    # uninstall
 ```
 
-`make install-plugin` installs all three integrations. For individual updates, use
-`make install-plugin-copy` (OpenCode and the shared CLI), `make install-plugin-claude`, or
-`make install-plugin-codex`. Restart Claude sessions and trust Codex hooks via `/hooks` after
-installation.
+`make install-plugin` installs all four integrations. For individual updates, use
+`make install-plugin-copy` (OpenCode and the shared CLI), `make install-plugin-claude`,
+`make install-plugin-codex`, or `make install-plugin-muse`. Restart Claude and Muse sessions
+and trust Codex hooks via `/hooks` after installation.
 
 `make install-plugin-ssh` installs the same set on remote machines: hosts are marked right
 in `~/.ssh/config` with a `# notifyhub` comment on the `Host` line (e.g. `Host nuc  # notifyhub`;
 a wildcard line like `Host wsk* # notifyhub` claims every alias it matches), and only those are
 offered in the multi-select. With no markers every host stays eligible. Selected hosts each get
 one tar-over-ssh stream (parallel, one color tag per host). Previous installs are archived
-`__archived__/`-style before being replaced, and the Claude/Codex hook merges run on the host
+`__archived__/`-style before being replaced, and the Claude/Codex hook merges (plus the Muse plugin registration) run on the host
 itself, so their settings entries reference the persistent copy in
 `~/.config/notifyhub/plugin/`. It needs no prompts when driven by args:
 `make install-plugin-ssh ARGS="-t opencode -H nuc,pp"` (or `ARGS="--all --dry-run"` to print
@@ -294,7 +298,7 @@ per event, plus a merge-preserving settings installer and a plugin-layout altern
 | `Notification` (elicitation / `agent_needs_input`) | `[#claude-code.question] <message>` |
 
 ```bash
-make install-plugin         # installs OpenCode, Claude, and Codex integrations together
+make install-plugin         # installs OpenCode, Claude, Codex, and Muse integrations together
 make backend                # start the NotifyHub server
 # restart Claude Code sessions, then verify with /hooks
 make remove-plugin-claude   # uninstall
@@ -329,7 +333,7 @@ spawns hook scripts per event, but requires non-managed hooks to be trusted once
 | `PreToolUse` (`request_user_input`) | `[#codex.question] <question>` |
 
 ```bash
-make install-plugin         # installs OpenCode, Claude, and Codex integrations together
+make install-plugin         # installs OpenCode, Claude, Codex, and Muse integrations together
 make backend                # start the NotifyHub server
 # open /hooks in a Codex session and trust the NotifyHub entries
 make remove-plugin-codex    # uninstall
@@ -343,6 +347,45 @@ delay a prompt. Permission notifications are skipped when Codex auto-reviews the
 you notify. The directory doubles as a Codex plugin (`.codex-plugin/plugin.json` +
 `hooks/hooks.json`) for marketplace / desktop distribution.
 Port history: [`docs/plans/2026/11/09/2026-11-09-codex-hooks-port.md`](docs/plans/2026/11/09/2026-11-09-codex-hooks-port.md).
+
+### Muse Code Plugin (Optional)
+
+The same notifications are available for **Muse Code** via its hooks system — see
+[`docs/important/muse-code-hooks.md`](docs/important/muse-code-hooks.md) for the full guide.
+Muse speaks a Claude-shaped hook protocol (verified against Muse Code 1.4.28), so the port is a
+Python hook script Muse spawns per event, shipped as a plugin bundle in the layout Muse imports
+as "claude-compatible" (`.claude-plugin/plugin.json` + `hooks/hooks.json`):
+
+| Muse hook | Notification |
+|---|---|
+| `Stop` | `[#tag:@USER] …` + `[#tag:@ASSISTANT] …` message excerpts |
+| `StopFailure` | `[#muse.error] <error message>` |
+| `Notification` (`permission_prompt`) | `[#muse.permission] <message>` |
+| `Notification` (elicitation / `agent_needs_input`) | `[#muse.question] <message>` |
+
+```bash
+which muse                      # /Users/lamnt45/.local/bin/muse on this machine
+make install-plugin             # installs OpenCode, Claude, Codex, and Muse together
+make backend                    # start the NotifyHub server
+# restart Muse sessions, then verify: muse plugins inspect notifyhub (trusted_enabled)
+make remove-plugin-muse         # uninstall (muse plugins remove notifyhub)
+```
+
+The installer runs `muse plugins install --scope user` and then
+`muse plugins approve notifyhub` — Muse gates third-party plugin hooks behind per-capability
+review, so without approval the hooks sit at `review_needed` and never fire. Re-running the
+installer updates the cached bundle snapshot and re-approves (a changed hook definition returns
+to `review_needed` until then). Unlike Claude, Muse hooks run from that cached snapshot, not
+live from the repo file. Hooks must **not** carry an `args` field: Muse's import rejects it.
+
+Two adaptations from the Claude port: Muse's `Stop` payload has no user prompt
+(`transcript_path` is null headless), so `UserPromptSubmit` stashes the prompt per session —
+synchronously — and `Stop` reads it back for the `[#tag:@USER]` excerpt; and `PostToolUse` is
+the python hook posting the `running` refresh, not Claude's raw curl one-liner. Live-status
+and completion cards use the same `HOST_MODEL` → `HOSTNAME` → OS hostname label, report to
+`POST /api/status/muse/<state>`, and render in the TUI with the `✦ muse` pill.
+Configuration is the Claude port's env set plus `NOTIFYHUB_MUSE_PROMPT_DIR` (the prompt stash)
+and `MUSE_BIN` (installer only); see [`src/notifyhub/plugins/muse/README.md`](src/notifyhub/plugins/muse/README.md).
 
 ---
 
@@ -572,7 +615,7 @@ file). Rows it cannot decrypt render as `LOCKED`.
 ### Live agent waiting cards
 
 Above the stream, **sessions in motion** render as notification cards in waiting: the
-project header, coding-agent pill (`◇ opencode`, `✳ claude`, `◐ codex`) and the reporting
+project header, coding-agent pill (`◇ opencode`, `✳ claude`, `◐ codex`, `✦ muse`) and the reporting
 machine's host pill (`⌂ Mac153`), the running prompt on the `@USER` line, and `@ASSISTANT` with
 a shimmering per-turn loading gerund + `⠙` snapped to the card's bottom-right while running.
 Permission/input waits turn the border and line amber (`waiting for you ⚠`); a session whose

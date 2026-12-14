@@ -1,6 +1,6 @@
 # Agent Status (live task broadcast)
 
-> How NotifyHub learns whether an opencode / claude / codex session is running, blocked, or idle
+> How NotifyHub learns whether an opencode / claude / codex / muse session is running, blocked, or idle
 > — and how to read it. Ported from herdr's agent-state model (`_refs/herdr`), 2026-11-10.
 
 Design + session history: `docs/plans/2026/11/10/2026-11-10-agent-status-live-broadcast.md`
@@ -18,7 +18,7 @@ The machine-ID/host work is in
 Each coding-agent CLI on a machine reports its session lifecycle to the NotifyHub backend:
 
 ```
-POST /api/status/<agent>/<state>     state ∈ running | idle | blocked, agent ∈ opencode | claude | codex
+POST /api/status/<agent>/<state>     state ∈ running | idle | blocked, agent ∈ opencode | claude | codex | muse
 GET  /api/status                     → {agents: [{agent, session_id, state, pwd, host, task, since, updated}], server_time}
 SSE  agent_status                    → one entry per meaningful change (new session, transition, new task)
 ```
@@ -31,8 +31,8 @@ SSE  agent_status                    → one entry per meaningful change (new se
 - **Staleness**: a `running` entry whose last refresh is older than
   `backend.agent_status_stale_seconds` (default **300**) is served as `stale` — the stored state
   isn't changed, so a late refresh revives it. Reporters refresh actively during long turns
-  (see [Heartbeats](#heartbeats)): claude/codex spawn a detached watcher on turn start, opencode
-  runs an in-process ticker, and claude `PostToolUse` / codex `PostModelRequest` add
+  (see [Heartbeats](#heartbeats)): claude/codex/muse spawn a detached watcher on turn start, opencode
+  runs an in-process ticker, and claude `PostToolUse` / codex `PostModelRequest` / muse `PostToolUse` add
   event-driven refreshes. With heartbeats on, `stalled?` reliably means "the agent died", not
   "the turn is silent".
 - **e2e**: serving/SSE entries are AES-256-GCM envelopes per entry when an e2e key is configured
@@ -63,7 +63,7 @@ Common properties:
 - **Backend address** comes from `NOTIFYHUB_CLI_HOST` / `_PORT` / `_SCHEME` (same as the push
   CLI), and `${VAR-default}` expansion keeps the documented empty-host **mute** working.
 - **Failures are silent by design** — status is best-effort and must never delay or fail a turn.
-- Completion notifications from all three reporters now carry `data.session_id`, so consumers
+- Completion notifications from all four reporters now carry `data.session_id`, so consumers
   can resolve a running row exactly when its turn's notification lands.
 
 ## Heartbeats
@@ -75,7 +75,7 @@ positive). Each reporter now refreshes liveness actively:
 - **opencode**: the resident plugin keeps a `running` map and re-posts each entry with
   `heartbeat: true` on a 60s `setInterval`, aging entries out after a cap (default 2h). The
   timer is torn down with the plugin.
-- **claude / codex**: hooks only run on events, so turn start (`UserPromptSubmit`) spawns the
+- **claude / codex / muse**: hooks only run on events, so turn start (`UserPromptSubmit`) spawns the
   hook script itself in `--heartbeat` mode — a **detached watcher** that re-posts `running`
   every 60s. A per-session lease file (`$NOTIFYHUB_HEARTBEAT_DIR`, default
   `/tmp/notifyhub-<agent>-heartbeat/<sha256(session)>.json`) makes the spawn idempotent; the
@@ -92,7 +92,7 @@ positive). Each reporter now refreshes liveness actively:
   after you answer, still flip normally). A heartbeat arriving on an already-`stale` running
   entry revives and re-announces it, like any late refresh.
 
-Tunables (all three reporters, same names):
+Tunables (all four reporters, same names):
 
 | Env | Default | Meaning |
 |---|---|---|

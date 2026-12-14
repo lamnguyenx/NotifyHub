@@ -1,6 +1,6 @@
 # Machine labels on live and completed cards
 
-All three integrations use the shared push CLI's existing resolution order:
+All four integrations use the shared push CLI's existing resolution order:
 
 1. Trim `HOST_MODEL`; use it unless empty or exactly `Unknown`.
 2. Otherwise use trimmed exported `HOSTNAME` if nonempty.

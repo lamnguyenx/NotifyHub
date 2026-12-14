@@ -34,7 +34,7 @@ class Notification(BaseModel):
 
 # Agents reporting lifecycle status via POST /api/status (mirrors herdr's
 # pane.report_agent model: thin reporters, server-owned runtime facts).
-STATUS_AGENTS = frozenset({"opencode", "claude", "codex"})
+STATUS_AGENTS = frozenset({"opencode", "claude", "codex", "muse"})
 STATUS_STATES = frozenset({"running", "idle", "blocked"})
 
 # Default staleness window for `running` entries whose agent died without

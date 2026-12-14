@@ -15,7 +15,7 @@ Design notes and the payload-schema research:
 
 - Codex with lifecycle hooks (`/hooks` works in a session; hooks are stable and enabled by default)
 - `notifyhub-push.py` on disk — installed by `make install-plugin` (all integrations) or `make install-plugin-copy` (OpenCode and shared CLI)
-  (shared by all three integrations; Codex needs it but has no separate copy)
+  (shared by all four integrations; Codex needs it but has no separate copy)
 - NotifyHub server reachable per your `~/.config/notifyhub` config
 
 ## Install & verify
