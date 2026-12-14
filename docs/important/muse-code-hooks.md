@@ -84,12 +84,13 @@ Deviations from the Claude port (each is documented at its code site):
   turn runs; the status POST inside it is capped at 2s.
 - **`PostToolUse` is the python hook** (async), posting the same `running` refresh Claude's curl
   one-liner sends. One mechanism, one machine-label implementation; the cost is an interpreter
-  startup per tool call that never delays the turn.
+  startup per tool call that never delays the turn. The refresh is gated on the session
+  heartbeat lease, so an async refresh landing after `Stop` cannot resurrect the card.
 - **`async: false` on `Stop`/`StopFailure`** (10s handler / 5s push timeout): headless
   `muse exec` exits right after the turn and cancels unfinished async hooks.
 
 Live status mirrors the other reporters: `UserPromptSubmit` → `running` (+ detached
-`--heartbeat` watcher, lease under `/tmp/notifyhub-muse-heartbeat/`), handled `Notification`
+`--heartbeat` watcher, lease under `notifyhub-muse-heartbeat/` in the temp dir), handled `Notification`
 types → `blocked`, `PostToolUse` → `running`, `Stop`/`StopFailure` → `idle`. See
 [`agent-status.md`](agent-status.md).
 
@@ -112,6 +113,11 @@ with an isolated `HOME` (so the probe install never touches your real plugin sto
 `NOTIFYHUB_CLI_HOST` at your backend and watch the TUI for a `✦ muse` waiting card followed by the
 completion notification. `muse plugins hook test <plugin>:<hook> --fixture <file>` replays one
 fixture (`{"event": …, "stdin": "<payload JSON>"}`) through an installed hook.
+
+Note: Muse spawns hooks with a constructed environment, so shell `NOTIFYHUB_CLI_*` exports
+do not reach the handler. Point a probe at a backend through the `cli` section of the
+NotifyHub config file (`cli.host`/`cli.port`/`cli.scheme`/`cli.proxy`) instead. The hook
+resolves the same config the push CLI uses and stamps it into the push environment.
 
 Troubleshooting: hooks absent → `muse plugins inspect notifyhub` (stuck at `review_needed` =
 approve never ran); bundle rejected → check for an `args` field; edits have no effect → re-run

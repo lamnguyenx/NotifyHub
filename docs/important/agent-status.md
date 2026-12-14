@@ -50,6 +50,7 @@ SSE  agent_status                    → one entry per meaningful change (new se
 | **opencode** (resident plugin — lifecycle authority) | `session.execution.started`, `permission.replied` (+ task excerpt); in-process heartbeat ticker refreshes long turns | `permission.asked` after the one-second grace period and pending check; `form.created` immediately | `session.idle`, `session.execution.succeeded/failed/interrupted` |
 | **claude** (hooks) | `UserPromptSubmit` → python hook posts `running` (forwarding the prompt) and spawns the `--heartbeat` watcher; `PostToolUse` → curl one-liner refresh | `Notification` (permission/elicitation/agent_needs_input) | `Stop` / `StopFailure` (also end the watcher) |
 | **codex** (hooks) | `UserPromptSubmit` → python hook + `--heartbeat` watcher; `PostModelRequest` event refresh (also re-arms the watcher) | `PermissionRequest` (human-reviewer only), `request_user_input` | `Stop` / `Interrupt` (also end the watcher) |
+| **muse** (plugin hooks) | `UserPromptSubmit` → python hook posts `running` (forwarding the prompt), stashes it, and spawns the `--heartbeat` watcher; `PostToolUse` → python hook refresh (lease-gated) | `Notification` (`permission_prompt` / elicitation types) | `Stop` / `StopFailure` (also end the watcher) |
 
 Common properties:
 

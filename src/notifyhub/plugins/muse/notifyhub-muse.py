@@ -98,6 +98,44 @@ def booleanify(value: tp.Optional[str]) -> tp.Optional[bool]:
     return None
 
 
+_CLI_RESOLVED: tp.Optional[tp.Dict[str, tp.Any]] = None
+_CLI_RESOLVE_TRIED = False
+
+
+def _resolved_cli() -> tp.Optional[tp.Dict[str, tp.Any]]:
+    """Resolve the CLI target (scheme/host/port/proxy/enabled) the same way
+    the push CLI does, via confstack over NotifyHubConfig.
+
+    Muse spawns hooks with a constructed environment, not the session
+    shell's, so exported NOTIFYHUB_CLI_* variables never arrive (verified
+    against Muse Code 1.4.28: hooks got neither the host nor
+    NOTIFYHUB_PUSH_SCRIPT). The config file is therefore the durable
+    source; env vars still win through confstack's env layer whenever a
+    spawn does inherit them. Returns None when resolution is unavailable
+    (import/config failure) so callers fall back to env-or-defaults.
+    Never raises: hook scripts must always exit cleanly.
+    """
+    global _CLI_RESOLVED, _CLI_RESOLVE_TRIED
+    if _CLI_RESOLVE_TRIED:
+        return _CLI_RESOLVED
+    _CLI_RESOLVE_TRIED = True
+    try:
+        from confstack import confstackify
+        from notifyhub.config import NotifyHubConfig
+
+        cli = confstackify(NotifyHubConfig, "notifyhub").cli
+        _CLI_RESOLVED = {
+            "scheme": cli.scheme or "http",
+            "host": cli.host or "127.0.0.1",
+            "port": str(cli.port or 9080),
+            "proxy": cli.proxy or "",
+            "enabled": bool(cli.enabled),
+        }
+    except Exception:
+        _CLI_RESOLVED = None
+    return _CLI_RESOLVED
+
+
 def notifications_muted() -> bool:
     """True when notifications are muted: NOTIFYHUB_CLI_ENABLED resolves to an
     explicit false, or host/port was exported as an empty string. Skipping the
@@ -108,6 +146,9 @@ def notifications_muted() -> bool:
         value = os.environ.get(name)
         if value is not None and not value.strip():
             return True
+    resolved = _resolved_cli()
+    if resolved is not None and not resolved["enabled"]:
+        return True
     return False
 
 
@@ -291,6 +332,24 @@ def push(message: str, directory: tp.Optional[str], timeout: float = DEFAULT_PUS
     # run it in the session's directory (plugin hooks run in the workspace
     # cwd; the payload's "cwd" is the worktree-aware session directory).
     cwd = directory if directory and os.path.isdir(directory) else None
+    # Muse spawns hooks without the shell's NOTIFYHUB_* env (see
+    # _resolved_cli), so stamp the config-resolved target explicitly for
+    # the push CLI instead of relying on inheritance.
+    resolved = _resolved_cli()
+    if resolved is not None:
+        run_env: tp.Optional[tp.Dict[str, str]] = {
+            **os.environ,
+            "NOTIFYHUB_CLI_HOST": resolved["host"],
+            "NOTIFYHUB_CLI_PORT": resolved["port"],
+            "NOTIFYHUB_CLI_SCHEME": resolved["scheme"],
+            "NOTIFYHUB_CLI_PROXY": resolved["proxy"],
+        }
+        if session_id:
+            run_env["NOTIFYHUB_SESSION_ID"] = session_id
+    elif session_id:
+        run_env = {**os.environ, "NOTIFYHUB_SESSION_ID": session_id}
+    else:
+        run_env = None
     try:
         result = subprocess.run(
             [sys.executable, script, message],
@@ -298,7 +357,7 @@ def push(message: str, directory: tp.Optional[str], timeout: float = DEFAULT_PUS
             capture_output=True,
             text=True,
             timeout=timeout,
-            env={**os.environ, "NOTIFYHUB_SESSION_ID": session_id} if session_id else None,
+            env=run_env,
         )
         if result.returncode != 0:
             output = (result.stdout + result.stderr).strip()
@@ -335,9 +394,13 @@ def post_status(payload: tp.Dict[str, tp.Any], state: str, heartbeat: bool = Fal
     session = str(payload.get("session_id") or "").strip()
     if not session:
         return
-    host = os.environ.get("NOTIFYHUB_CLI_HOST") or "127.0.0.1"
-    port = os.environ.get("NOTIFYHUB_CLI_PORT") or "9080"
-    scheme = os.environ.get("NOTIFYHUB_CLI_SCHEME") or "http"
+    resolved = _resolved_cli()
+    if resolved is not None:
+        host, port, scheme = resolved["host"], resolved["port"], resolved["scheme"]
+    else:
+        host = os.environ.get("NOTIFYHUB_CLI_HOST") or "127.0.0.1"
+        port = os.environ.get("NOTIFYHUB_CLI_PORT") or "9080"
+        scheme = os.environ.get("NOTIFYHUB_CLI_SCHEME") or "http"
     body = json.dumps(
         {
             "session_id": session,
@@ -605,6 +668,15 @@ def main() -> None:
         return
     event = payload.get("hook_event_name")
     status = status_event(payload)
+    if event == "PostToolUse":
+        # This hook is async, so its running refresh can land after the
+        # synchronous Stop already reported idle and removed the lease;
+        # posting running then resurrects a finished card until it goes
+        # stale. The heartbeat lease is the local truth that the turn is
+        # still active — no lease, no refresh.
+        lease = lease_path(str(payload.get("session_id") or "").strip())
+        if not lease or not os.path.exists(lease):
+            status = None
     # End the heartbeat first so no lease-gated ping can race the idle report.
     if status == "idle":
         stop_heartbeat(payload)

@@ -2,7 +2,9 @@ import importlib.util
 import io
 import json
 import os
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 PLUGIN_DIR = Path(__file__).resolve().parents[3] / "src" / "notifyhub" / "plugins" / "muse"
 
@@ -192,6 +194,85 @@ class TestPostStatus:
         assert json.loads(requests[-1].data)["prompt"] == "fix it"
 
 
+class TestCliResolution:
+    """Muse spawns hooks without the session shell's NOTIFYHUB_* env, so
+    the hook resolves its target through NotifyHubConfig (config file,
+    with env as an override layer when a spawn does inherit it)."""
+
+    @pytest.fixture
+    def fake_config(self, monkeypatch):
+        def install(host="cfg-host", port=9999, scheme="http", proxy="", enabled=True):
+            cli = SimpleNamespace(
+                host=host, port=port, scheme=scheme, proxy=proxy, enabled=enabled
+            )
+            monkeypatch.setattr(
+                "confstack.confstackify",
+                lambda model, name, **kw: SimpleNamespace(cli=cli),
+            )
+            monkeypatch.setattr(hook, "_CLI_RESOLVED", None)
+            monkeypatch.setattr(hook, "_CLI_RESOLVE_TRIED", False)
+
+        return install
+
+    def test_resolver_uses_config_when_env_absent(self, fake_config, monkeypatch):
+        monkeypatch.delenv("NOTIFYHUB_CLI_HOST", raising=False)
+        monkeypatch.delenv("NOTIFYHUB_CLI_PORT", raising=False)
+        fake_config(host="wsk.tail723755.ts.net", port=9080)
+        resolved = hook._resolved_cli()
+        assert resolved["host"] == "wsk.tail723755.ts.net"
+        assert resolved["port"] == "9080"
+        assert resolved["enabled"] is True
+
+    def test_resolver_falls_back_without_confstack(self, monkeypatch):
+        monkeypatch.setattr(hook, "_CLI_RESOLVED", None)
+        monkeypatch.setattr(hook, "_CLI_RESOLVE_TRIED", False)
+        monkeypatch.setitem(sys.modules, "confstack", None)
+        assert hook._resolved_cli() is None
+
+    def test_config_disabled_mutes(self, fake_config, monkeypatch):
+        monkeypatch.delenv("NOTIFYHUB_CLI_ENABLED", raising=False)
+        monkeypatch.delenv("NOTIFYHUB_CLI_HOST", raising=False)
+        monkeypatch.delenv("NOTIFYHUB_CLI_PORT", raising=False)
+        fake_config(enabled=False)
+        assert hook.notifications_muted() is True
+
+    def test_post_status_uses_resolved_target(self, fake_config, monkeypatch):
+        requests = []
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+        def capture(request, timeout):
+            requests.append(request)
+            return Response()
+
+        monkeypatch.setattr(hook._DIRECT_OPENER, "open", capture)
+        fake_config(host="cfg-host", port=9999)
+        hook.post_status({"session_id": "ses-1", "cwd": "/w"}, "running")
+        assert requests[-1].full_url == "http://cfg-host:9999/api/status/muse/running"
+
+    def test_push_stamps_resolved_env(self, fake_config, monkeypatch, tmp_path):
+        captured = {}
+
+        class Result:
+            returncode = 0
+
+        def fake_run(args, **kwargs):
+            captured["env"] = kwargs.get("env")
+            return Result()
+
+        monkeypatch.setattr(hook.subprocess, "run", fake_run)
+        fake_config(host="wsk.tail723755.ts.net", port=9080)
+        hook.push("hello", str(tmp_path), session_id="ses-9")
+        assert captured["env"]["NOTIFYHUB_CLI_HOST"] == "wsk.tail723755.ts.net"
+        assert captured["env"]["NOTIFYHUB_CLI_PORT"] == "9080"
+        assert captured["env"]["NOTIFYHUB_SESSION_ID"] == "ses-9"
+
+
 class TestMain:
     """End-to-end main() with network/spawn seams replaced."""
 
@@ -262,6 +343,43 @@ class TestMain:
         assert seams["status"] == []
         assert seams["push"] == []
         assert hook.stashed_prompt({"session_id": "ses-1"}) == "fix it"
+
+
+class TestPostToolUseLeaseGate:
+    """An async PostToolUse refresh landing after Stop must not resurrect
+    the finished card; the heartbeat lease is the turn-active truth."""
+
+    def run_main(self, monkeypatch, payload):
+        monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(payload)))
+        hook.main()
+
+    @pytest.fixture
+    def captured(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("NOTIFYHUB_HEARTBEAT_DIR", str(tmp_path / "hb"))
+        monkeypatch.setenv("NOTIFYHUB_CLI_ENABLED", "true")
+        calls = []
+        monkeypatch.setattr(
+            hook, "post_status", lambda p, s, heartbeat=False: calls.append(s)
+        )
+        return calls
+
+    def test_post_tool_use_without_lease_posts_nothing(self, captured, monkeypatch):
+        self.run_main(
+            monkeypatch,
+            {"hook_event_name": "PostToolUse", "session_id": "ses-1", "cwd": "/w"},
+        )
+        assert captured == []
+
+    def test_post_tool_use_with_lease_refreshes_running(self, captured, monkeypatch, tmp_path):
+        lease = hook.lease_path("ses-1")
+        assert lease is not None
+        os.makedirs(os.path.dirname(lease), exist_ok=True)
+        Path(lease).write_text("{}", encoding="utf-8")
+        self.run_main(
+            monkeypatch,
+            {"hook_event_name": "PostToolUse", "session_id": "ses-1", "cwd": "/w"},
+        )
+        assert captured == ["running"]
 
 
 class TestBundleLayout:

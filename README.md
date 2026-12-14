@@ -386,6 +386,10 @@ and completion cards use the same `HOST_MODEL` → `HOSTNAME` → OS hostname la
 `POST /api/status/muse/<state>`, and render in the TUI with the `✦ muse` pill.
 Configuration is the Claude port's env set plus `NOTIFYHUB_MUSE_PROMPT_DIR` (the prompt stash)
 and `MUSE_BIN` (installer only); see [`src/notifyhub/plugins/muse/README.md`](src/notifyhub/plugins/muse/README.md).
+Muse spawns hooks without the session shell's environment, so exported `NOTIFYHUB_CLI_*`
+values never arrive: set `cli.host` (and port/scheme/proxy as needed) in
+`~/.config/notifyhub/config.jsonl` instead. The hook resolves that config and stamps it
+into the push environment.
 
 ---
 

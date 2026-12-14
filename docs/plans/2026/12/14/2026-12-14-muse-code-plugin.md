@@ -256,3 +256,142 @@ before code changes, so all probing was read-only / `/tmp`-only until confirmati
 Not performed: live Muse session against the restarted backend (status cards), permission-flow
 capture, native-manifest variant, SSH-host installation, commit/push (left for review).
 
+## Addendum (same day): interactive sessions silent — hook spawn environment
+
+Symptom: a fresh interactive `muse` session on Mac153 answered a `hello` turn but produced
+no completion notification and no `✦ muse` working card, even after the backend moved to
+`wske` and the shell exported `NOTIFYHUB_CLI_HOST=wsk.tail723755.ts.net`.
+
+Root cause (captured, not inferred): Muse spawns hook handlers with a constructed
+environment containing only plugin/session variables (`MUSE_*`, `CLAUDE_PLUGIN_ROOT`,
+`PLUGIN_DATA`, …), never the session shell's `NOTIFYHUB_*` exports. An env-dump probe
+bundle in an isolated `HOME` proved this for exec spawns; the hook then fell back to
+`127.0.0.1:9080`, where nothing listens on the Mac, and every status/push failure was
+silent by design. The same spawn also explains why the `hook test` harness could not be
+used as delivery proof: its spawn differs again (no push fired through it either way).
+
+Fix: the hook script now resolves its target through `NotifyHubConfig` via confstack —
+the same resolution the push CLI uses — and stamps the resolved
+host/port/scheme/proxy into the push subprocess environment. Config
+`cli.enabled=false` mutes the same way env once did. On this Mac, `cli.host` was set to
+`wsk.tail723755.ts.net` in `~/.config/notifyhub/config.jsonl` (backup:
+`config.jsonl.bak-nh`), and the plugin was reinstalled and re-approved.
+
+Verification: an isolated-HOME echo `exec` turn with the push script and a `cli.host`
+config present delivered a real notification to the `wske` backend with the stashed
+`@USER` excerpt and session id intact, and cleared its prompt stash. Targeted muse hook
+tests pass (31). The full backend suite shows 5 failures: the 4 known baseline failures
+plus one new real-config leakage in the CLI dry-run test, which passes with an empty
+`HOME` (same leakage class as the pre-existing three).
+
+Still pending: a fresh interactive TUI turn in a newly started session to confirm the
+working card during a long turn and the TUI `Stop` behaviour end to end.
+
+## Addendum 2: pinned `running` card after a completed TUI turn
+
+A fresh TUI session delivered its second turn (`hi`) correctly — notification with both
+excerpts — but the status card stayed `running` with task `hi`. Backend log order for that
+session was `running` (prompt 1), `running` (prompt 2), `idle`, `notify`, then a final
+`running` 2 seconds later: the async `PostToolUse` refresh landed after the synchronous
+`Stop` and resurrected the finished card until it goes stale. The first turn of that
+session also never dispatched `Stop` at all (no idle post, no notification), while the
+second turn dispatched normally; exec turns dispatch `Stop` every time, so this looks
+like a TUI first-turn dispatch quirk outside the hook's control.
+
+Fix: `PostToolUse` now posts its running refresh only while the session heartbeat lease
+exists. `Stop` removes the lease first, so a late async refresh skips instead of
+resurrecting the card. Two orphan watchers from pre-fix dead sessions (still rewriting
+leases and posting to localhost) were stopped and their leases removed. The pinned card
+itself clears when the backend marks it stale (5 minutes after its last post) or when the
+next turn in that session posts idle.
+
+## Addendum 3: follow-up trials, errors, and lessons
+
+Scope: parent repo only. `git status` was checked in the parent and for the single
+`__submodules__/confstack` submodule; the submodule path is absent on disk (not
+initialised) and untouched, so nothing was copied into it. Machine-state changes that
+live outside git are listed at the end of this addendum.
+
+Trials and errors, in order:
+
+1. **Wrong host first.** The daemon question was first probed against the `muse`
+   processes on `wske` (VS Code terminal sessions there). The user corrected the premise:
+   Muse ran on Mac153, the backend on `wske`. Lesson: confirm which host a session runs
+   on before probing its processes.
+2. **No daemon, and Ctrl+C is not a restart.** Each TUI is one foreground `muse-bin`
+   process tied to its terminal (`ttys*` here, `pts/*` under VS Code bash on `wske`); no
+   systemd unit and no detached host process exists for interactive sessions. Ctrl+C
+   cancels the current turn/input only. The process keeps the environment and plugin
+   snapshot from launch, so exports made afterwards need a full exit and relaunch.
+3. **A restarted backend is not new code.** On `wske`, the restart reused the prebuilt
+   image `2026.09.23rev02` (that host's compose file has the build section stripped), so
+   the container still rejected `muse` as unknown. Rebuilding the `backend` target from
+   the checkout and recreating `be` fixed it; the next backend check then required
+   `session_id`. Docker's published port also rewrites client IPs to the gateway in
+   access logs, so log timestamps — not source IPs — attribute posts.
+4. **Three capture attempts failed before one worked.** A `NOTIFYHUB_PUSH_SCRIPT`
+   logging wrapper was never called (spawn env is constructed, see Addendum 1);
+   driving the TUI under a pty stalled on terminal queries and Enter handling; and
+   `muse plugins hook test` completed hooks in ~53 ms with empty stderr and no delivery,
+   because its spawn differs from runtime spawn. The harness fixture also needs the
+   event name per hook id (learned from its errors: Stop `hook-15cc…`, UserPromptSubmit
+   `hook-775f…`, PostToolUse `hook-0c06…`, Notification `hook-4743…`, StopFailure
+   `hook-7da9…`). Never use the harness as delivery proof.
+5. **Sandbox friction.** Sandboxed `ps`/`curl`/settings reads fail (`Operation not
+   permitted`, proxy-only network) and sandboxed `kill -0` misreports liveness. Read-only
+   probes ran escalated instead. Watcher processes were only killed after escalated
+   `ps` matched pid + script path + start time against the lease payloads.
+6. **The isolated-HOME probe bundle worked.** A copied bundle with an environment dump
+   on stderr, installed under a scratch `HOME`, showed exec-time spawn env (plugin and
+   session variables only, interpreter `~/.local/bin/python3`) and `hook_run_terminal`
+   frames in the session log, stderr included. Two traps along the way: `~` expansion
+   follows a re-exported `HOME` in the same shell (use the absolute binary path), and an
+   isolated home has no push script until the OpenCode install is copied over.
+7. **The config file is not strict JSON.** `~/.config/notifyhub/config.jsonl` carries
+   `//` comment lines, so a `json.load` edit failed. The `cli` section was inserted as
+   text before the root close instead, with a `.bak-nh` backup, and resolution under a
+   sanitised environment was re-verified (`http://wsk.tail723755.ts.net:9080`).
+8. **Setting real config exposed test leakage.** The full suite went from 4 known
+   failures to 5: the CLI dry-run test now resolves the real `cli.host` and fails. It
+   passes with an empty `HOME`, so this is the pre-existing real-config leakage class,
+   not a behaviour regression. It was left unfixed here and is recorded as such.
+9. **Pinned card attribution needs the decrypt probes.** `/api/status` envelopes plus
+   `/api/notifications` decrypted with `load_key(_config_key())` identified every actor:
+   the delivered `hi` notification, the frozen `running` entry (no lease, no watcher,
+   just a late async refresh), and two orphan watchers from dead pre-fix sessions still
+   rewriting leases and posting to localhost. Both orphans were stopped and their leases
+   removed; the session-local watcher was kept.
+10. **First-turn TUI `Stop` gap.** The first turn of the fresh TUI session dispatched no
+    `Stop` (no idle post, no notification); the second turn dispatched normally and exec
+    turns always dispatch. No hook-side fix exists for a dispatch that never happens;
+    the cost is one lost first-turn notification per TUI session.
+
+Lessons learnt:
+
+- **Runtime spawn, harness spawn, and shell env are three different things.** Verify
+  hook behaviour at the real spawn (isolated-HOME exec/TUI) and capture the environment
+  by instrumenting a probe copy. Never infer inheritance across harnesses.
+- **The config file is the durable channel for spawned hooks.** Shell exports only work
+  where the spawn inherits them (Claude/Codex); Muse needs `cli.*` in the NotifyHub
+  config, resolved the same way the push CLI resolves it.
+- **Async refreshes need a local turn-active truth.** The heartbeat lease now gates
+  `PostToolUse` refreshes, mirroring the watcher's own lease gate.
+- **Backend timestamps attribute what IPs cannot.** With docker-proxy rewriting sources,
+  ordered log lines plus decrypted status/notification envelopes are the reliable trail.
+- **Record machine state that git cannot see.** Docker image tags, config files, plugin
+  caches, and stray watcher processes all changed during this follow-up; the list below
+  is the only record of them.
+
+Machine state outside git after this follow-up:
+
+- `wske`: image `lamnguyenx/notifyhub:2026.09.23rev02` rebuilt locally from the
+  `f7d9f84` checkout and `notifyhub-be-1` recreated (2026-12-14 13:54 local). That
+  host's pre-existing compose edits were left alone; the build was run manually.
+- Mac153: `cli` section added to `~/.config/notifyhub/config.jsonl` (backup
+  `config.jsonl.bak-nh` beside it); Muse plugin cache refreshed twice (config
+  resolution, then lease gate) with all capabilities `trusted_enabled`; orphan watchers
+  for the 13:48 and 14:16 sessions stopped and their leases removed.
+- Repo: hook resolver + lease gate, tests, README/guide notes, and this record are
+  uncommitted in the parent working tree, left for review. The `confstack` submodule
+  was not present on disk and was not touched.
+

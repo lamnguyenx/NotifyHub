@@ -149,6 +149,13 @@ the TUI — a `✦ muse` waiting card while running, then the completion notific
 
 - Hooks silently absent: `muse plugins inspect notifyhub` — capabilities stuck at
   `review_needed` mean the approve step has not run (restarting a session does not help).
+- Shell `NOTIFYHUB_CLI_*` exports do not reach hooks: Muse spawns hook handlers with a
+  constructed environment (plugin and session variables only), so an exported
+  `NOTIFYHUB_CLI_HOST` never arrives. The hook script therefore resolves its target through
+  the NotifyHub config (`cli.host`, `cli.port`, `cli.scheme`, `cli.proxy`, `cli.enabled` in
+  `~/.config/notifyhub/config.jsonl`) and stamps it into the push CLI's environment. Set
+  `cli.host` in the config file on machines where the backend is not local; env vars still
+  win whenever a spawn does inherit them.
 - `muse plugins validate` rejects the bundle: the usual cause is an `args` field sneaking back
   into `hooks/hooks.json`, which Muse's import does not support.
 - Hook stderr goes to the session debug/trace output (`muse trace` / the session log); the
